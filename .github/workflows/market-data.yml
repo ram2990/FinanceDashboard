@@ -1,0 +1,26 @@
+name: Update market data
+on:
+  schedule:
+    - cron: "17 12 * * 1-5"   # 5:47 PM IST, after the NSE close
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: market-data
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements.txt
+      - run: python scripts/fetch_market.py
+      - name: Commit market-data.json
+        run: |
+          git config user.name "market-data bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add market-data.json data/nifty500.csv 2>/dev/null || git add market-data.json
+          git diff --cached --quiet || git commit -m "Update market data $(date -u +%F)"
+          git push
