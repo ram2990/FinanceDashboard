@@ -8,6 +8,7 @@ A single-page personal finance dashboard (`index.html`), hosted on GitHub Pages.
 - **Investment Dashboard** – family holdings, XIRR, goals, allocation targets.
 - **Portfolio Analyser** (V1.9.0) – allocation against targets, a rebalancing plan or where to put new money, stock scores from live fundamentals, sector mix against the market.
 - **Spend Analyser** – spending from bank and card statements, loaded from OneDrive.
+- **Growth vs Spending** (V1.9.4) – month by month portfolio value, money invested, market gain and spending. Saves a portfolio snapshot each month in the browser; months without one are estimated from purchase dates and value updates.
 - Stock, Mutual Fund, REIT/InvIT and Chit analysers; Rental and Farm accounts.
 
 ## Live market data
