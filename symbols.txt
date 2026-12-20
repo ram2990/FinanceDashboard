@@ -1,2 +1,0 @@
-# Extra NSE symbols to track beyond the Nifty 500, one per line (e.g. IRFC).
-# This file is public if the repository is public, so list only what you are happy to show.
