@@ -2014,7 +2014,7 @@ document.addEventListener("click",function(e){
 
 $("#backupBtn").addEventListener("click",function(){if(prefs.privacy&&!confirm('Backup contains unmasked financial data. Continue?'))return;downloadBackup()});
 $("#restoreBtn").addEventListener("click",function(){$("#restoreFile").value="";$("#restoreFile").click()});
-$("#restoreFile").addEventListener("change",async function(e){var f=e.target.files[0];if(!f)return;try{var d=validateBackup(JSON.parse(await f.text()));if(!confirm('Restore '+d.holdings.length+' holdings and '+(d.cashflows||[]).length+' payments? Current records will be kept in snapshot history.'))return;applyData(d,'Before backup restore');scheduleFileSave();toast('Portfolio backup restored')}catch(err){toast('Restore failed: '+err.message)}});
+$("#restoreFile").addEventListener("change",async function(e){var f=e.target.files[0];if(!f)return;try{var raw=JSON.parse((await f.text()).replace(/^\ufeff/,""));if(isFinanceData(raw)){importFinanceData(raw);return}var d=validateBackup(raw);if(!confirm('Restore '+d.holdings.length+' holdings and '+(d.cashflows||[]).length+' payments? Current records will be kept in snapshot history.'))return;applyData(d,'Before backup restore');scheduleFileSave();toast('Portfolio backup restored')}catch(err){toast('Restore failed: '+err.message)}});
 
 /* ---------- auto-save to a linked file (Chrome or Edge on a PC) ---------- */
 var FSOK=!!(window.showOpenFilePicker&&window.showSaveFilePicker&&window.indexedDB), fileHandle=null, fsState="off", fsMsg="", fsApplying=false, fsTimer=null;
@@ -2046,21 +2046,23 @@ function applyData(d,reason){
 async function readFileData(){
   var f=await fileHandle.getFile(),t=await f.text();
   if(!t.trim())return null;
-  var d=JSON.parse(t);return validateBackup(d)}
+  var d=JSON.parse(t.replace(/^\ufeff/,""));if(isFinanceData(d))throw Error("finance-data.json is the email sync file, not a portfolio file");return validateBackup(d)}
 async function syncFromFile(){var d=await readFileData();fsFingerprint=fingerprint(d);if(d){if(!sample&&fingerprint(snapshot())!==fsFingerprint){if(!confirm('Linked file differs from this browser. OK: load the file (local snapshot retained). Cancel: keep local data and pause auto-save.')){fsState="reconnect";fsMsg="Local data kept; auto-save paused";renderFileBar();return}}applyData(d);fsMsg="loaded "+clock()}fsState="on";if(!d)await writeFile();renderFileBar()}
 async function linkFile(kind){
   var types=[{description:"Portfolio data",accept:{"application/json":[".json"]}}];
   try{
     var h;
     if(kind==="new")h=await window.showSaveFilePicker({suggestedName:"family-portfolio-data.json",types:types});
-    else h=(await window.showOpenFilePicker({types:types}))[0];
+    else{h=(await window.showOpenFilePicker({types:types}))[0];
+      var peek=null;try{peek=JSON.parse((await (await h.getFile()).text()).replace(/^\ufeff/,""))}catch(e2){}
+      if(isFinanceData(peek)){importFinanceData(peek);return}}
     if(await h.requestPermission({mode:"readwrite"})!=="granted")return;
     fileHandle=h;fsState="on";fsMsg="";
     if(kind==="new"){var prior=await readFileData();if(prior){await syncFromFile()}else{fsFingerprint="";await writeFile()}}else{await syncFromFile()}
     await fsPut(h);renderFileBar();toast("Auto-save is on: "+h.name)
   }catch(e){
     if(e&&e.name==="AbortError")return;
-    fileHandle=null;fsState="off";renderFileBar();toast("Couldn't use that file. Is it a portfolio data file?")}}
+    fileHandle=null;fsState="off";renderFileBar();toast("Couldn't use that file: "+((e&&e.message)||"is it a portfolio data file?"))}}
 async function reconnectFile(){
   try{if(await fileHandle.requestPermission({mode:"readwrite"})==="granted")await syncFromFile()}
   catch(e){fsState="reconnect";renderFileBar();toast("Couldn't reach the file. Check that it still exists.")}}
@@ -2129,6 +2131,42 @@ $('#p15Versions').onclick=function(){renderHistory();$('#p15History').hidden=fal
 $('#p15HistoryList').onclick=function(e){var b=e.target.closest('[data-p15-restore]');if(!b)return;var v=versions[Number(b.dataset.p15Restore)];if(v&&confirm('Restore this previous portfolio? The current version will also be retained in history.')){try{applyData(v.data,'Before snapshot restore');scheduleFileSave();$('#p15History').hidden=true;toast('Recovery snapshot restored')}catch(err){toast('Restore failed: '+err.message)}}};
 function validDate(d){return typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d}
 function validateBackup(d){if(!d||!Array.isArray(d.holdings)||d.holdings.some(r=>!r||typeof r.name!=='string'||typeof r.member!=='string'||!Number.isFinite(Number(r.invested))||Number(r.invested)<0||!Number.isFinite(Number(r.current))||Number(r.current)<0)||d.cashflows!=null&&(!Array.isArray(d.cashflows)||d.cashflows.some(f=>!f||!validDate(f.date)||!Number.isFinite(Number(f.income||0))||!Number.isFinite(Number(f.principal||0))||Number(f.income||0)<0||Number(f.principal||0)<0)))throw Error('Invalid portfolio backup');return d}
+/* V1.9.5: finance-data.json (the email sync file, app "BharaniramFinanceData") is not a portfolio backup.
+   Import its holdings instead of rejecting it, and never link it for auto-save (that would overwrite it). */
+function isFinanceData(d){return !!d&&typeof d==="object"&&d.app==="BharaniramFinanceData"}
+function importFinanceData(d){
+  var list=Array.isArray(d.holdings)?d.holdings:[];
+  var lc={};CLASSES.forEach(function(c){lc[c.toLowerCase()]=c});
+  var today=isoAgo(0),out=[],skipped=0;
+  list.forEach(function(h){
+    if(!h||typeof h.name!=="string"||!h.name.trim()||!h.member){skipped++;return}
+    var units=Number(h.units)||0,avg=num(h.avgCost),lp=num(h.lastPrice);
+    var inv=avg!=null&&units?Math.round(units*avg*100)/100:null,cur=lp!=null&&units?Math.round(units*lp*100)/100:inv;
+    if(cur==null){if(inv==null){skipped++;return}cur=inv}
+    var b=slug(h.broker||"finance-data")||"finance_data",m=String(h.member).trim();
+    var c={name:h.name.trim(),isin:h.isin||"",qty:units,invested:inv,current:cur,cls:normCls(lc[String(h.assetClass||"").toLowerCase()]||"Other",h.name)};
+    out.push({b:b,m:m,c:c,asOf:validDate(h.asOf)?h.asOf:today})});
+  if(!out.length){toast("No holdings found in "+(d.app||"this file")+". Spending data is in the Spend Analyser.");return}
+  var fresh=out.filter(function(o){return !findExisting(o.b,o.m,o.c)}).length;
+  if(!confirm("This is finance-data.json from the email sync. Import its "+out.length+" holdings into the Investment Dashboard?\n\n"+fresh+" new, "+(out.length-fresh)+" update existing holdings (current value and units). Your own invested amounts and notes are kept."+(skipped?"\n"+skipped+" rows skipped (no name, member or value).":"")+"\n\nSpending in this file is shown in the Spend Analyser."))return;
+  capture("Before finance-data.json import");
+  if(sample){rows=[];sample=false}
+  out.forEach(function(o){
+    var c=o.c,prev=findExisting(o.b,o.m,c);
+    if(prev&&isLocked(prev,o.b))return;
+    if(prev){
+      var hist=(prev.history&&prev.history.length?prev.history:pointsOf(prev)).filter(function(p){return p.d!==o.asOf});
+      hist.push({d:o.asOf,v:c.current});hist.sort(function(a,b){return a.d<b.d?-1:a.d>b.d?1:0});
+      var patch={current:c.current,qty:c.qty,updated:today,history:hist};
+      if(c.isin&&!prev.isin)patch.isin=c.isin;
+      if(c.invested!=null&&(prev.investedAuto||!(prev.invested>0))){patch.invested=c.invested;patch.investedAuto=false}
+      var k=rows.indexOf(prev);rows[k]=Object.assign({},prev,patch);return}
+    var inv=c.invested==null?c.current:c.invested;
+    var nr={id:holdId(o.b,o.m,c),member:o.m,name:c.name,cls:c.cls,invested:inv,investedAuto:c.invested==null,current:c.current,date:"",note:"",updated:today,history:[{d:o.asOf,v:c.current}],source:o.b,qty:c.qty};
+    if(c.isin)nr.isin=c.isin;
+    rows.push(nr)});
+  persistLocal();scheduleFileSave();render();
+  toast("Imported "+out.length+" holdings from finance-data.json")}
 function restorePreferences(d){if(d.preferences&&typeof d.preferences==='object'){var p=d.preferences;prefs.targets={};for(var c of CLASSES){var t=Number(p.targets&&p.targets[c]);if(Number.isFinite(t)&&t>=0&&t<=100)prefs.targets[c]=t}prefs.goals=(Array.isArray(p.goals)?p.goals:[]).filter(g=>g&&typeof g.name==='string'&&typeof g.member==='string'&&['target','current','years','rate','monthly'].every(k=>Number.isFinite(Number(g[k])))&&+g.target>0&&+g.current>=0&&+g.years>=0&&+g.years<=80&&+g.rate>=-99&&+g.rate<=100&&+g.monthly>=0).map(g=>({name:g.name,member:g.member,target:+g.target,current:+g.current,years:+g.years,rate:+g.rate,monthly:+g.monthly,link:!!g.link}));prefs.stale=Number(p.stale)===60?60:90;prefs.short=!!p.short;putKey(PKEY,prefs)}}
 // XIRR: solve XNPV in log-rate space; reject ambiguous or unbracketed roots.
 function xirr15(events){var by={};for(var e of events){if(!validDate(e.d)||!Number.isFinite(e.v))return null;by[e.d]=(by[e.d]||0)+e.v}var a=Object.keys(by).sort().map(d=>({d:d,v:by[d]})).filter(e=>Math.abs(e.v)>1e-9);if(a.length<2||!a.some(e=>e.v<0)||!a.some(e=>e.v>0))return null;var t0=Date.parse(a[0].d), ts=a.map(e=>[(Date.parse(e.d)-t0)/31536000000,e.v]);var npv=x=>ts.reduce((s,e)=>s+e[1]*Math.exp(-x*e[0]),0);var roots=[],lo=-13,fl=npv(lo);for(var j=1;j<=160;j++){var hi=-13+26*j/160,fh=npv(hi);if(Number.isFinite(fl)&&Number.isFinite(fh)&&fl*fh<0){var l=lo,h=hi,f=fl;for(var k=0;k<65;k++){var m=(l+h)/2,fm=npv(m);if(f*fm<=0)h=m;else{l=m;f=fm}}roots.push((l+h)/2)}else if(fh===0)roots.push(hi);lo=hi;fl=fh}if(roots.length!==1)return null;return Math.expm1(roots[0])*100}
